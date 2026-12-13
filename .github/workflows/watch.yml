@@ -41,6 +41,7 @@ jobs:
               print(n,len(lines),lines[0],lines[-1])
               body='\n\n'.join(lines)
               if not read(n).endswith(body): (root/n).write_text(datetime.now(tw).strftime('VLR.gg 台北 %m/%d %H:%M\n\n')+body)
+          live=[]
           def matches(done):
               rows={}
               for a in page('matches/results' if done else 'matches').select('a.match-item'):
@@ -55,9 +56,13 @@ jobs:
                       ts=(a.select_one('[data-utc-ts]') or {}).get('data-utc-ts','')
                       if not rows: print(str(a.select_one('.match-item-time'))[:400],ts)
                       desc+='\n'+(datetime.fromtimestamp(int(ts),tw).strftime('%m/%d %H:%M') if re.fullmatch(r'\d{10}',ts) else datetime.fromisoformat(ts).replace(tzinfo=timezone.utc).astimezone(tw).strftime('%m/%d %H:%M') if ts[:4].isdigit() and '-' in ts else txt(a.select_one('.ml-status')))
+                  if not done and ('live' in txt(a.select_one('.ml-status')).lower() or a.select_one('.mod-live')):
+                      live.append((' '+('–'.join(scores) if len(scores)==2 and all(scores) else 'vs')+' ').join(names)+'\n'+txt(a.select_one('.match-item-event')))
                   rows[mid]=desc.strip()
               save('results.txt' if done else 'next.txt',list(rows.values())[:20])
-              if not done: return
+              if not done:
+                  save('live.txt',live or ['VLR 列表目前未顯示進行中比賽'])
+                  return
               old=json.loads(read('seen.json') or '[]')
               new=[v for k,v in rows.items() if k not in old]
               topic=os.getenv('TOPIC')
@@ -98,8 +103,41 @@ jobs:
                       lines.insert(0,txt(doc.title))
                       break
               save('players.txt',lines)
+          def fut():
+              doc=page('team/1184/fut-esports')
+              past={}
+              upcoming=[]
+              for a in doc.select('a[href]'):
+                  m=re.match(r'^/(\d+)/',a['href'])
+                  if not m or 'fut-esports' not in a['href']: continue
+                  text=' '.join(txt(a).split())
+                  if not text: continue
+                  score=re.search(r'\b([0-5])\s*:\s*([0-5])\b',text)
+                  if score and score[1]!=score[2]: past[m[1]]=text
+                  elif not score: upcoming.append(text)
+              if not past: raise ValueError('Missing FUT results')
+              mid=next(iter(past))
+              cached=read('mvp.txt')
+              label='FUT #'+mid+' '
+              mvp='尚無完整數據'
+              if label in cached and 'ACS' in cached:
+                  mvp=cached.split(label,1)[1]
+              else:
+                  time.sleep(2)
+                  game=page(mid+'/')
+                  candidates=[]
+                  for tr in game.select('.vm-stats-game[data-game-id="all"] table.mod-overview tbody tr'):
+                      cells=tr.select('td')
+                      if len(cells)<11 or not re.search(r'\bFUT\b',txt(cells[0]),re.I): continue
+                      def val(i): return txt(cells[i].select_one('.mod-both') or cells[i])
+                      if not val(3).isdigit(): continue
+                      candidates.append((int(val(3)),txt(cells[0])+' · ACS '+val(3)+' · K/D/A '+val(4)+'/'+val(5)+'/'+val(6)))
+                  if candidates: mvp='隊內最高 ACS（非官方 MVP）\n'+max(candidates)[1]
+                  save('mvp.txt',[label+mvp])
+              status=[x for x in live if re.search(r'\bFUT\b',x,re.I)]
+              save('fut.txt',['FUT Esports',*(status or ['目前列表未列出 FUT 直播']),*upcoming[:1],'最近一場\n'+past[mid],mvp,*list(past.values())[1:5]])
           errors=[]
-          for job in [lambda:matches(True),lambda:matches(False),player_feed]:
+          for job in [lambda:matches(True),lambda:matches(False),fut,player_feed]:
               try: job()
               except Exception as e:
                   print(type(e).__name__,str(e))
@@ -116,4 +154,3 @@ jobs:
             git commit -m 'Refresh watch feeds'
             git push origin HEAD:main
           fi
-          
