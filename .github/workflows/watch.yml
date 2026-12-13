@@ -1,0 +1,96 @@
+name: Watch scores
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: write
+concurrency: watch-feed
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install beautifulsoup4==4.13.4
+      - name: Update VLR feeds
+        shell: python
+        env:
+          TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          import os,json,time,re,urllib.request as http
+          from bs4 import BeautifulSoup
+          from pathlib import Path
+          from datetime import datetime,timezone,timedelta
+          tw=timezone(timedelta(hours=8))
+          root=Path('feed')
+          root.mkdir(exist_ok=True)
+          def read(n): return (root/n).read_text() if (root/n).exists() else ''
+          def txt(x): return ' '.join(x.stripped_strings) if x else ''
+          def page(path):
+              doc=BeautifulSoup(http.urlopen('https://www.vlr.gg/'+path,timeout=25).read().decode(),'html.parser')
+              print(path,txt(doc.title))
+              return doc
+          def save(n,lines):
+              if not lines: raise ValueError('Empty '+n)
+              print(n,len(lines),lines[0],lines[-1])
+              body='\n\n'.join(lines)
+              if not read(n).endswith(body): (root/n).write_text(datetime.now(tw).strftime('VLR.gg 台北 %m/%d %H:%M\n\n')+body)
+          def matches(done):
+              rows={}
+              for a in page('matches/results' if done else 'matches').select('a.match-item'):
+                  names=[txt(x) for x in a.select('.match-item-vs-team-name')]
+                  scores=[txt(x) for x in a.select('.match-item-vs-team-score')]
+                  mid=a['href'].split('/')[1]
+                  if len(names)!=2 or not mid.isdigit(): continue
+                  if done and (len(scores)!=2 or not all(scores)): continue
+                  sep=' '+'–'.join(scores)+' ' if done else ' vs '
+                  desc=sep.join(names)+'\n'+txt(a.select_one('.match-item-event'))
+                  if not done:
+                      ts=(a.select_one('[data-utc-ts]') or {}).get('data-utc-ts','')
+                      desc+='\n'+(datetime.fromtimestamp(int(ts),tw).strftime('%m/%d %H:%M') if re.fullmatch(r'\d{10}',ts) else txt(a.select_one('.ml-status')))
+                  rows[mid]=desc.strip()
+              save('results.txt' if done else 'next.txt',list(rows.values())[:20])
+              if not done: return
+              old=json.loads(read('seen.json') or '[]')
+              new=[v for k,v in rows.items() if k not in old]
+              topic=os.getenv('TOPIC')
+              test=not read('enabled.txt')
+              if topic and (test or new):
+                  if not re.fullmatch('[a-zA-Z0-9_-]{24,64}',topic): raise ValueError('Invalid topic')
+                  msg='測試成功\n'+next(iter(rows.values())) if test else '新增 '+str(len(new))+' 場\n'+'\n\n'.join(new[:5])
+                  data=json.dumps(dict(topic=topic,title='VCT Watch',message=msg)).encode()
+                  http.urlopen(http.Request('https://ntfy.sh/',data,{'Content-Type':'application/json'}),timeout=15).close()
+                  (root/'enabled.txt').write_text('ok')
+              (root/'seen.json').write_text(json.dumps(list(dict.fromkeys([*rows,*old]))[:400]))
+          def players():
+              if read('players.txt') and os.getenv('GITHUB_EVENT_NAME')=='schedule' and datetime.now(tw).minute>=15: return
+              lines=[]
+              for table in page('stats').select('table'):
+                  heads=[txt(h).upper() for h in table.select('thead th')]
+                  print(heads)
+                  if 'ACS' not in heads: continue
+                  for tr in table.select('tbody tr'):
+                      cells=[txt(x) for x in tr.select('td')]
+                      if len(cells)!=len(heads): continue
+                      d=dict(zip(heads,cells))
+                      lines.append(cells[0]+' | '+' · '.join(k+' '+d[k] for k in ['ACS','K:D','ADR','HS%','KAST'] if k in d))
+              save('players.txt',lines)
+          errors=[]
+          for job in [lambda:matches(True),lambda:matches(False),players]:
+              try: job()
+              except Exception as e:
+                  print(type(e).__name__,str(e))
+                  errors.append(type(e).__name__)
+              time.sleep(2)
+          if errors: raise SystemExit(str(errors))
+      - name: Publish available feeds
+        if: success() || failure()
+        run: |
+          git config user.name github-actions
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add feed
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh watch feeds'
+            git push origin HEAD:main
+          fi
