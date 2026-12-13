@@ -1,5 +1,8 @@
 name: Watch scores
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/watch.yml']
   workflow_dispatch:
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -27,8 +30,8 @@ jobs:
           root.mkdir(exist_ok=True)
           def read(n): return (root/n).read_text() if (root/n).exists() else ''
           def txt(x): return ' '.join(x.stripped_strings) if x else ''
-          import http.cookiejar
-          client=http.build_opener(http.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          from http.cookiejar import CookieJar
+          client=http.build_opener(http.HTTPCookieProcessor(CookieJar()))
           def page(path):
               doc=BeautifulSoup(client.open('https://www.vlr.gg/'+path,timeout=25).read().decode(),'html.parser')
               print(path,txt(doc.title))
@@ -113,3 +116,4 @@ jobs:
             git commit -m 'Refresh watch feeds'
             git push origin HEAD:main
           fi
+          
