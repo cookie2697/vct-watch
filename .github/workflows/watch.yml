@@ -110,7 +110,8 @@ jobs:
               for a in doc.select('a[href]'):
                   m=re.match(r'^/(\d+)/',a['href'])
                   if not m or 'fut-esports' not in a['href']: continue
-                  text=' '.join(txt(a).split())
+                  text=re.sub(r'#\w+\s*','', ' '.join(txt(a).split()))
+                  text=re.sub(r'(\d{4}/\d\d/\d\d).*',r'\1',text)
                   if not text: continue
                   score=re.search(r'\b([0-5])\s*:\s*([0-5])\b',text)
                   if score and score[1]!=score[2]: past[m[1]]=text
@@ -126,16 +127,21 @@ jobs:
                   time.sleep(2)
                   game=page(mid+'/')
                   candidates=[]
-                  for tr in game.select('.vm-stats-game[data-game-id="all"] table.mod-overview tbody tr'):
+                  tables=game.select('.vm-stats-game[data-game-id="all"] table.mod-overview') or game.select('table.mod-overview')[:2]
+                  print('FUT tables',len(tables),[txt(t.select_one('td')) for t in tables])
+                  for tr in [row for t in tables for row in t.select('tbody tr')]:
                       cells=tr.select('td')
-                      if len(cells)<11 or not re.search(r'\bFUT\b',txt(cells[0]),re.I): continue
+                      if len(cells)<11 or 'FUT' not in txt(cells[0]).upper(): continue
                       def val(i): return txt(cells[i].select_one('.mod-both') or cells[i])
-                      if not val(3).isdigit(): continue
-                      candidates.append((int(val(3)),txt(cells[0])+' · ACS '+val(3)+' · K/D/A '+val(4)+'/'+val(5)+'/'+val(6)))
+                      print('FUT row',txt(cells[0]),[val(i) for i in range(1,7)])
+                      values=[re.search(r'^[0-9]+',val(i)) for i in (3,4,5,6)]
+                      if not all(values): continue
+                      acs,k,d,assists=[x[0] for x in values]
+                      candidates.append((int(acs),txt(cells[0])+' · ACS '+acs+' · K/D/A '+k+'/'+d+'/'+assists))
                   if candidates: mvp='隊內最高 ACS（非官方 MVP）\n'+max(candidates)[1]
                   save('mvp.txt',[label+mvp])
               status=[x for x in live if re.search(r'\bFUT\b',x,re.I)]
-              save('fut.txt',['FUT Esports',*(status or ['目前列表未列出 FUT 直播']),*upcoming[:1],'最近一場\n'+past[mid],mvp,*list(past.values())[1:5]])
+              save('fut.txt',['FUT Esports',*(status or ['目前列表未列出 FUT 直播']),*['下一場（VLR 日期）\n'+x for x in upcoming[:1]],'最近一場\n'+past[mid],mvp,*list(past.values())[1:5]])
           errors=[]
           for job in [lambda:matches(True),lambda:matches(False),fut,player_feed]:
               try: job()
