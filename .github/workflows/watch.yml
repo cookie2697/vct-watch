@@ -27,8 +27,10 @@ jobs:
           root.mkdir(exist_ok=True)
           def read(n): return (root/n).read_text() if (root/n).exists() else ''
           def txt(x): return ' '.join(x.stripped_strings) if x else ''
+          import http.cookiejar
+          client=http.build_opener(http.HTTPCookieProcessor(http.cookiejar.CookieJar()))
           def page(path):
-              doc=BeautifulSoup(http.urlopen('https://www.vlr.gg/'+path,timeout=25).read().decode(),'html.parser')
+              doc=BeautifulSoup(client.open('https://www.vlr.gg/'+path,timeout=25).read().decode(),'html.parser')
               print(path,txt(doc.title))
               return doc
           def save(n,lines):
@@ -48,7 +50,8 @@ jobs:
                   desc=sep.join(names)+'\n'+txt(a.select_one('.match-item-event'))
                   if not done:
                       ts=(a.select_one('[data-utc-ts]') or {}).get('data-utc-ts','')
-                      desc+='\n'+(datetime.fromtimestamp(int(ts),tw).strftime('%m/%d %H:%M') if re.fullmatch(r'\d{10}',ts) else txt(a.select_one('.ml-status')))
+                      if not rows: print(str(a.select_one('.match-item-time'))[:400],ts)
+                      desc+='\n'+(datetime.fromtimestamp(int(ts),tw).strftime('%m/%d %H:%M') if re.fullmatch(r'\d{10}',ts) else datetime.fromisoformat(ts).replace(tzinfo=timezone.utc).astimezone(tw).strftime('%m/%d %H:%M') if ts[:4].isdigit() and '-' in ts else txt(a.select_one('.ml-status')))
                   rows[mid]=desc.strip()
               save('results.txt' if done else 'next.txt',list(rows.values())[:20])
               if not done: return
@@ -66,7 +69,7 @@ jobs:
           def players():
               if read('players.txt') and os.getenv('GITHUB_EVENT_NAME')=='schedule' and datetime.now(tw).minute>=15: return
               lines=[]
-              for table in page('stats').select('table'):
+              for table in page('stats/?event_group_id=all&event_id=all&region=all&country=all&min_rounds=50&min_rating=0&agent=all&map_id=all&timespan=60d').select('table'):
                   heads=[txt(h).upper() for h in table.select('thead th')]
                   print(heads)
                   if 'ACS' not in heads: continue
@@ -76,8 +79,24 @@ jobs:
                       d=dict(zip(heads,cells))
                       lines.append(cells[0]+' | '+' · '.join(k+' '+d[k] for k in ['ACS','K:D','ADR','HS%','KAST'] if k in d))
               save('players.txt',lines)
+          def player_feed():
+              try: return players()
+              except Exception as err: print('Using recent match stats:',err)
+              lines=[]
+              for mid in json.loads(read('seen.json') or '[]')[:4]:
+                  time.sleep(2)
+                  doc=page(mid+'/')
+                  for tr in doc.select('.vm-stats-game[data-game-id="all"] table.mod-overview tbody tr'):
+                      cells=tr.select('td')
+                      if len(cells)<12: continue
+                      def val(i): return txt(cells[i].select_one('.mod-both') or cells[i])
+                      lines.append(txt(cells[0])+' | ACS '+val(3)+' · K/D/A '+val(4)+'/'+val(5)+'/'+val(6)+' · KAST '+val(8)+' · ADR '+val(9)+' · HS% '+val(10))
+                  if lines:
+                      lines.insert(0,txt(doc.title))
+                      break
+              save('players.txt',lines)
           errors=[]
-          for job in [lambda:matches(True),lambda:matches(False),players]:
+          for job in [lambda:matches(True),lambda:matches(False),player_feed]:
               try: job()
               except Exception as e:
                   print(type(e).__name__,str(e))
